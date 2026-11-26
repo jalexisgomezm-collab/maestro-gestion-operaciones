@@ -16,8 +16,8 @@ function bloquear(email, rol){
   const d = document.createElement('div');
   d.id = 'sin-acceso';
   d.innerHTML = `<div class="login"><h1>Maestro de Gestión</h1><div class="sub">GTO PERU · Operaciones</div>
-    <p style="margin:14px 0">Tu usuario (<span></span>) no tiene acceso a este módulo<span id="rol-txt"></span>. Si lo necesitas, pide al área de compras que te asigne el rol <b>Compras</b>.</p>
-    <p class="small">Tus requerimientos y su seguimiento están en el <a href="${OC_APP}/solicitudes">sistema de solicitudes</a>.</p>
+    <p style="margin:14px 0">Tu usuario (<span></span>) no tiene acceso a este módulo<span id="rol-txt"></span>. Si lo necesitas, pídelo a la Gerencia.</p>
+    <p class="small">Las solicitudes y órdenes de compra están en el <a href="${OC_APP}/solicitudes">sistema de Logística</a>.</p>
     <button class="pri" style="margin-top:14px">Salir</button></div>`;
   d.querySelector('span').textContent = email || '';
   if (rol === 'administracion') d.querySelector('#rol-txt').textContent = ' (rol Administración)';

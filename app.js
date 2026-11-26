@@ -5,6 +5,17 @@ const SUPABASE_URL = 'https://cbguxckfkaxytgzxvpxe.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_yx0C0-9u7_Z4FsfkFRPm8g__2FsSEf4';
 const OC_APP = 'https://gto-oc-sistema-app.vercel.app';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Separación de Logística (26/11/2026): las OC y requerimientos viven en el sistema de Logística (su propia base).
+// El Maestro solo los LEE mediante la función puente logistica_puente() (solo usuarios del Maestro); no los modifica.
+let _logi = null, _logiT = 0;
+async function logistica(){
+  if (_logi && Date.now() - _logiT < 60000) return _logi;
+  const { data, error } = await sb.rpc('logistica_puente');
+  if (error || !data || data.error) { console.warn('Logística no disponible', error || data); return { ocs: [], solicitudes: [], error: true }; }
+  _logi = { ocs: data.ocs || [], solicitudes: data.solicitudes || [] }; _logiT = Date.now();
+  return _logi;
+}
+const conOT = (l) => ({ data: (l || []).filter(r => r.proyecto_id) });
 window.DirectorioGTO_opts = { sb };  // directorio de correos: administración puede editar
 
 const $app = document.getElementById('app');
@@ -446,8 +457,8 @@ async function datosReporte(){
     sb.from('proyecto_facturas').select('proyecto_id,numero_factura,fecha_emision,fecha_vencimiento,monto,detraccion_pct,detraccion_monto,detraccion_estado,detraccion_fecha,monto_cobrado,estado_cobro,moneda,fecha_cobro'),
     sb.from('proyecto_componentes').select('proyecto_id'),
     sb.from('proyecto_guias').select('proyecto_id,tipo,numero_guia,fecha'),
-    sb.from('ordenes_compra').select('proyecto_id,numero,total,moneda,estado').not('proyecto_id','is',null),
-    sb.from('solicitudes_pedido').select('proyecto_id').not('proyecto_id','is',null),
+    logistica().then(L => conOT(L.ocs)),
+    logistica().then(L => conOT(L.solicitudes)),
     sb.from('informes_tecnicos').select('proyecto_id,numero,titulo').not('proyecto_id','is',null).order('numero'),
   ]);
   if (pr.error) throw new Error(pr.error.message);
@@ -463,8 +474,8 @@ async function renderLista(){
     sb.from('proyecto_facturas').select('proyecto_id,monto,detraccion_monto,monto_cobrado,estado_cobro,moneda'),
     sb.from('proyecto_componentes').select('proyecto_id'),
     sb.from('proyecto_guias').select('proyecto_id,tipo'),
-    sb.from('ordenes_compra').select('proyecto_id,total,moneda,estado').not('proyecto_id','is',null),
-    sb.from('solicitudes_pedido').select('proyecto_id').not('proyecto_id','is',null),
+    logistica().then(L => conOT(L.ocs)),
+    logistica().then(L => conOT(L.solicitudes)),
     sb.from('informes_tecnicos').select('proyecto_id,numero').not('proyecto_id','is',null).order('numero'),
   ]);
   if (pr.error) { $app.querySelector('main').innerHTML = `<div class="err">${esc(pr.error.message)}</div>`; return; }
@@ -816,8 +827,8 @@ async function renderDetalle(id){
     sb.from('proyecto_componentes').select('*').eq('proyecto_id', id).order('created_at'),
     sb.from('proyecto_guias').select('*').eq('proyecto_id', id).order('fecha'),
     sb.from('proyecto_facturas').select('*').eq('proyecto_id', id).order('fecha_emision'),
-    sb.from('ordenes_compra').select('id,numero,fecha_emision,moneda,total,estado,archivo_pdf_url,proveedores(razon_social)').eq('proyecto_id', id).order('numero'),
-    sb.from('solicitudes_pedido').select('id,numero,area,solicitante,fecha_solicitud,estado,prioridad').eq('proyecto_id', id).order('numero'),
+    logistica().then(L => ({ data: L.ocs.filter(o => o.proyecto_id === id).sort((a, b) => a.numero - b.numero) })),
+    logistica().then(L => ({ data: L.solicitudes.filter(r => r.proyecto_id === id).sort((a, b) => a.numero - b.numero) })),
     sb.from('proyecto_archivos').select('*').eq('proyecto_id', id).order('created_at'),
     sb.from('informes_tecnicos').select('*, informe_archivos(*)').eq('proyecto_id', id).order('numero'),
     sb.from('factoring_cartas').select('id,factura_id,numero,anio,sigla,estado,entidad_nombre').eq('proyecto_id', id).neq('estado', 'ANULADA'),
@@ -896,10 +907,8 @@ async function renderDetalle(id){
   if (!esPI && s.numero_cotizacion) panelCotizacion(s);
   const infTop = document.getElementById('inf-add-top'); if (infTop) infTop.onclick = async () => { if (await editarInforme(null, { proyectoId: id })) renderDetalle(id); };
   document.getElementById('del').onclick = async () => {
-    if (!await confirmModal('¿Eliminar este registro? Se borrarán sus componentes, guías, facturas, fotos y archivos. Las OC y requerimientos vinculados no se borran, solo se desvinculan.')) return;
+    if (!await confirmModal('¿Eliminar este registro? Se borrarán sus componentes, guías, facturas, fotos y archivos. Las OC y requerimientos del sistema de Logística no se modifican.')) return;
     if (A.length) await sb.storage.from(BUCKET).remove(A.map(a => a.storage_path));
-    await sb.from('ordenes_compra').update({ proyecto_id: null }).eq('proyecto_id', s.id);
-    await sb.from('solicitudes_pedido').update({ proyecto_id: null }).eq('proyecto_id', s.id);
     const { error } = await sb.from('proyectos').delete().eq('id', s.id);
     if (error) toast(error.message); else { toast('Servicio eliminado'); location.hash = '#/'; }
   };
@@ -1010,31 +1019,19 @@ async function renderDetalle(id){
   }
 
   if (tabActual === 'requerimientos') {
-    T.innerHTML = `<div class="sec-head"><div class="small">Requerimientos (solicitudes de pedido) del sistema de OC asociados a este servicio.</div>
-      <div class="row"><a class="btn sm" href="${OC_APP}" target="_blank" rel="noopener">Crear en sistema OC ↗</a><button class="pri sm" id="vinc">Vincular existente</button></div></div>
+    T.innerHTML = `<div class="sec-head"><div class="small">Requerimientos (solicitudes de pedido) registrados en el sistema de Logística para este servicio. Solo lectura: se asocian a la OT desde Logística.</div>
+      <div class="row"><a class="btn sm" href="${OC_APP}/solicitudes" target="_blank" rel="noopener">Abrir Logística ↗</a></div></div>
       <div class="tbl-wrap"><table><thead><tr><th>N°</th><th>Área</th><th>Solicitante</th><th>Fecha</th><th>Prioridad</th><th>Estado</th><th></th></tr></thead><tbody>
-      ${S.map((r,i)=>`<tr><td class="mono">SOL-${String(r.numero).padStart(4,'0')}</td><td>${esc(r.area)}</td><td>${esc(r.solicitante||'—')}</td><td>${fdate(r.fecha_solicitud)}</td><td>${esc(r.prioridad)}</td><td>${esc(r.estado)}</td><td style="text-align:right"><button class="link sm danger" data-u="${i}">Desvincular</button></td></tr>`).join('') || '<tr><td colspan="7" class="empty">Sin requerimientos vinculados.</td></tr>'}
+      ${S.map(r=>`<tr><td class="mono">SOL-${String(r.numero).padStart(4,'0')}</td><td>${esc(r.area)}</td><td>${esc(r.solicitante||'—')}</td><td>${fdate(r.fecha_solicitud)}</td><td>${esc(r.prioridad)}</td><td>${esc(r.estado)}</td><td style="text-align:right"><a class="link sm" href="${OC_APP}/solicitudes/${encodeURIComponent(r.id)}" target="_blank" rel="noopener">Ver ↗</a></td></tr>`).join('') || '<tr><td colspan="7" class="empty">Sin requerimientos asociados en Logística.</td></tr>'}
       </tbody></table></div>`;
-    T.querySelectorAll('[data-u]').forEach(b => b.onclick = async () => { await sb.from('solicitudes_pedido').update({ proyecto_id:null }).eq('id', S[b.dataset.u].id); reload(); });
-    document.getElementById('vinc').onclick = async () => {
-      const { data } = await sb.from('solicitudes_pedido').select('id,numero,area,solicitante,fecha_solicitud,estado').is('proyecto_id', null).order('numero', { ascending:false }).limit(200);
-      if (await pickModal('Vincular requerimientos', (data||[]).map(r => ({ id:r.id, html:`<b class="mono">SOL-${String(r.numero).padStart(4,'0')}</b> · ${esc(r.area)} · ${esc(r.solicitante||'')} <span class="small">${fdate(r.fecha_solicitud)} · ${esc(r.estado)}</span>` })),
-        async ids => chk(await sb.from('solicitudes_pedido').update({ proyecto_id:id }).in('id', ids)))) reload();
-    };
   }
 
   if (tabActual === 'ocs') {
-    T.innerHTML = `<div class="sec-head"><div class="small">Órdenes de compra a proveedores emitidas para este servicio.</div>
-      <div class="row"><a class="btn sm" href="${OC_APP}" target="_blank" rel="noopener">Emitir OC en sistema ↗</a><button class="pri sm" id="vinc">Vincular OC existente</button></div></div>
-      <div class="tbl-wrap"><table><thead><tr><th>N° OC</th><th>Proveedor</th><th>Fecha</th><th style="text-align:right">Total</th><th>Estado</th><th>PDF</th><th></th></tr></thead><tbody>
-      ${O.map((o,i)=>`<tr><td class="mono">OC-${String(o.numero).padStart(4,'0')}</td><td>${esc(o.proveedores?.razon_social||'—')}</td><td>${fdate(o.fecha_emision)}</td><td class="money">${money(o.total,o.moneda)}</td><td>${esc(o.estado)}</td><td>${safeUrl(o.archivo_pdf_url)?`<a href="${esc(o.archivo_pdf_url)}" target="_blank" rel="noopener">Ver</a>`:'—'}</td><td style="text-align:right"><button class="link sm danger" data-u="${i}">Desvincular</button></td></tr>`).join('') || '<tr><td colspan="7" class="empty">Sin órdenes de compra vinculadas.</td></tr>'}
+    T.innerHTML = `<div class="sec-head"><div class="small">Órdenes de compra a proveedores registradas en el sistema de Logística para este servicio. Solo lectura.</div>
+      <div class="row"><a class="btn sm" href="${OC_APP}/ordenes" target="_blank" rel="noopener">Abrir Logística ↗</a></div></div>
+      <div class="tbl-wrap"><table><thead><tr><th>N° OC</th><th>Proveedor</th><th>Fecha</th><th style="text-align:right">Total</th><th>Estado</th><th></th></tr></thead><tbody>
+      ${O.map(o=>`<tr><td class="mono">OC-${String(o.numero).padStart(4,'0')}</td><td>${esc(o.proveedores?.razon_social||'—')}</td><td>${fdate(o.fecha_emision)}</td><td class="money">${money(o.total,o.moneda)}</td><td>${esc(o.estado)}</td><td style="text-align:right"><a class="link sm" href="${OC_APP}/ordenes/${encodeURIComponent(o.id)}" target="_blank" rel="noopener">Ver ↗</a></td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sin órdenes de compra asociadas en Logística.</td></tr>'}
       </tbody></table></div>`;
-    T.querySelectorAll('[data-u]').forEach(b => b.onclick = async () => { await sb.from('ordenes_compra').update({ proyecto_id:null }).eq('id', O[b.dataset.u].id); reload(); });
-    document.getElementById('vinc').onclick = async () => {
-      const { data } = await sb.from('ordenes_compra').select('id,numero,fecha_emision,total,moneda,proveedores(razon_social)').is('proyecto_id', null).order('numero', { ascending:false }).limit(200);
-      if (await pickModal('Vincular órdenes de compra', (data||[]).map(o => ({ id:o.id, html:`<b class="mono">OC-${String(o.numero).padStart(4,'0')}</b> · ${esc(o.proveedores?.razon_social||'')} <span class="small">${fdate(o.fecha_emision)} · ${money(o.total,o.moneda)}</span>` })),
-        async ids => chk(await sb.from('ordenes_compra').update({ proyecto_id:id }).in('id', ids)))) reload();
-    };
   }
 
   if (tabActual === 'informes') {
