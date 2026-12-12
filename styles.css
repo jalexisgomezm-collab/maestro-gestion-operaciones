@@ -175,3 +175,12 @@ label.f span{display:block;margin-bottom:4px}
 .plg-t{white-space:pre-line;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .plg.abierto .plg-t{display:block;-webkit-line-clamp:unset}
 .plg-b{margin-top:2px;padding-left:0}
+
+/* ---- Fecha de entrega programada (semáforo) ---- */
+.ent{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;font-weight:600;white-space:nowrap}
+.ent-verde{background:#e7f6ec;color:#166534}.ent-amarillo{background:#fef6dc;color:#92400e}.ent-rojo{background:#fde8e8;color:#b91c1c}
+.ent-ok{background:#e7f6ec;color:#166534}.ent-tarde{background:#fff1e6;color:#9a3412}.ent-sin{background:#f1f3f5;color:#64748b}
+.ent-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+.ent-al{border:1px solid #e2e8f0;border-radius:999px;padding:5px 12px;font-size:12.5px;cursor:pointer;background:#fff}
+.ent-al b{margin-left:4px}.ent-al.sel{outline:2px solid #0A9447}
+.ent-al.ent-rojo b{color:#b91c1c}.ent-al.ent-amarillo b{color:#92400e}

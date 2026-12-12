@@ -1,5 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { fichaOT, reporteGlobalPDF, reporteGlobalExcel } from '/reportes.js';
+import { estadoEntrega, chipEntrega, programarEntrega, ORIGEN_ENTREGA } from '/entregas.js?v=20261211';
 
 const SUPABASE_URL = 'https://cbguxckfkaxytgzxvpxe.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_yx0C0-9u7_Z4FsfkFRPm8g__2FsSEf4';
@@ -42,7 +43,7 @@ let session = null;
 let MODO = null;  // 'total' (Maestro) | 'laboratorio' (vista técnica) | 'ninguno'
 const LAB = () => MODO === 'laboratorio';
 let VE_GUIAS = false;  // vista técnica: Planeamiento ve guías de remisión, Laboratorio no
-let filtro = { clase: 'SERVICIO', estado: 'TODOS', q: '', verCerrados: false };
+let filtro = { clase: 'SERVICIO', estado: 'TODOS', q: '', verCerrados: false, entrega: '' };
 
 // ---------- modal genérico de formulario ----------
 function field(f, data){
@@ -469,19 +470,29 @@ async function datosReporte(){
 async function renderLista(){
   $app.innerHTML = shell('<div class="loading">Cargando…</div>'); bindShell();
   const esPI = filtro.clase === 'INTERNO';
-  const [pr, fa, co, gu, oc, so, inf] = await Promise.all([
+  const [pr, fa, co, gu, oc, so, inf, pe] = await Promise.all([
     sb.from('proyectos_maestro').select('*').order('created_at', { ascending:false }),
     sb.from('proyecto_facturas').select('proyecto_id,monto,detraccion_monto,monto_cobrado,estado_cobro,moneda'),
     sb.from('proyecto_componentes').select('proyecto_id'),
-    sb.from('proyecto_guias').select('proyecto_id,tipo'),
+    sb.from('proyecto_guias').select('proyecto_id,tipo,fecha'),
     logistica().then(L => conOT(L.ocs)),
     logistica().then(L => conOT(L.solicitudes)),
     sb.from('informes_tecnicos').select('proyecto_id,numero').not('proyecto_id','is',null).order('numero'),
+    sb.from('proyecto_entrega').select('proyecto_id,aviso_dias,origen'),
   ]);
   if (pr.error) { $app.querySelector('main').innerHTML = `<div class="err">${esc(pr.error.message)}</div>`; return; }
   const by = (arr) => (arr.data||[]).reduce((m,r)=>{(m[r.proyecto_id] ||= []).push(r); return m;}, {});
   const F=by(fa), C=by(co), G=by(gu), O=by(oc), S=by(so), IN=by(inf);
   const numInf = (p) => (IN[p.id]||[]).map(i => i.numero).join(', ') || p.numero_informe || '';
+  // fecha de entrega programada: semáforo (se cierra con la última guía de salida)
+  const PE = Object.fromEntries((pe.data||[]).map(r => [r.proyecto_id, r]));
+  const salidaDe = (id) => (G[id]||[]).filter(g => g.tipo === 'SALIDA' && g.fecha).map(g => String(g.fecha).slice(0,10)).sort().pop() || null;
+  const ENT = {}; pr.data.forEach(p => { ENT[p.id] = estadoEntrega(p.fecha_entrega, salidaDe(p.id), PE[p.id]?.aviso_dias ?? 3); });
+  const pideFecha = (p) => ['CON_OC','CON_OT'].includes(p.estado_comercial);
+  const entFiltro = (p) => { const e = ENT[p.id]; switch (filtro.entrega) {
+    case 'VENCIDAS': return e.cls === 'rojo'; case 'PROXIMAS': return e.cls === 'amarillo';
+    case 'SIN_FECHA': return e.cls === 'sin' && pideFecha(p); case 'CON_FECHA': return ['verde','amarillo','rojo'].includes(e.cls);
+    default: return true; } };
   const deClase = pr.data.filter(p => (p.clase || 'SERVICIO') === filtro.clase);
   const nSrv = pr.data.filter(p => (p.clase || 'SERVICIO') === 'SERVICIO' && p.estado === 'activo').length;
   const nPI = pr.data.filter(p => p.clase === 'INTERNO' && p.estado === 'activo').length;
@@ -491,6 +502,7 @@ async function renderLista(){
   const rows = deClase.filter(p =>
     (filtro.verCerrados || p.estado === 'activo') &&
     (filtro.estado === 'TODOS' || p[campoEstado] === filtro.estado) &&
+    (esPI || entFiltro(p)) &&
     (!q || [p.nombre,p.cliente,p.responsable,p.numero_oc_cliente,p.numero_orden_trabajo,p.numero_cotizacion,numInf(p),p.descripcion].some(x => (x||'').toLowerCase().includes(q))));
   const kpi = (k, n, l) => `<div class="kpi ${filtro.estado===k?'sel':''}" data-k="${k}"><div class="n">${n}</div><div class="l">${l}</div></div>`;
   const count = (campo, k) => activos.filter(p => p[campo] === k).length;
@@ -516,13 +528,14 @@ async function renderLista(){
       ${kpi('CON_OT', count('estado_comercial','CON_OT'), 'Sin OC · con OT')}
       ${kpi('DEVUELTO', count('estado_comercial','DEVUELTO'), 'Devuelto')}
       <div class="kpi" style="cursor:default"><div class="n" style="font-size:16px;line-height:1.5">${money(porCobrarS,'SOLES')}${porCobrarD?`<br>${money(porCobrarD,'DOLARES')}`:''}</div><div class="l">Facturado por cobrar</div></div>`;
-    thead = '<th>OT</th><th>Servicio / Cliente</th><th>Estado</th><th>OC cliente</th><th>Cotización</th><th>Informe</th><th>Comp.</th><th>Guías E/S</th><th>Req. / OC</th><th>Cobranza</th>';
+    thead = '<th>OT</th><th>Servicio / Cliente</th><th>Estado</th><th>Entrega</th><th>OC cliente</th><th>Cotización</th><th>Informe</th><th>Comp.</th><th>Guías E/S</th><th>Req. / OC</th><th>Cobranza</th>';
     filas = rows.map(p => {
       const g = G[p.id]||[]; const ge=g.filter(x=>x.tipo==='ENTRADA').length, gs=g.filter(x=>x.tipo==='SALIDA').length;
       return `<tr class="click" data-id="${p.id}">
         <td class="mono" style="font-weight:500;white-space:nowrap">${esc(p.numero_orden_trabajo||'—')}</td>
         <td><div style="font-weight:500">${esc(p.nombre)}</div><div class="small">${esc(p.cliente||'Sin cliente')}${p.estado!=='activo'?` · ${esc(p.estado)}`:''}</div></td>
         <td>${badge(p.estado_comercial, EST_COM[p.estado_comercial])}<div style="margin-top:4px">${badge('op', EST_OP[p.estado_operativo])}</div></td>
+        <td style="white-space:nowrap">${p.fecha_entrega || ['ok','tarde'].includes(ENT[p.id].cls) ? `${chipEntrega(ENT[p.id])}${p.fecha_entrega ? `<div class="small">${fdate(p.fecha_entrega)}</div>` : ''}` : (pideFecha(p) && p.estado === 'activo' ? '<span class="small" style="color:#b45309">Sin programar</span>' : '<span class="small">—</span>')}</td>
         <td class="mono">${esc(p.numero_oc_cliente||'—')}</td>
         <td class="mono">${esc(p.numero_cotizacion||'—')}</td>
         <td class="mono" style="white-space:nowrap">${(IN[p.id]||[]).map(i => esc(i.numero)).join('<br>') || esc(p.numero_informe||'—')}</td>
@@ -562,6 +575,10 @@ async function renderLista(){
       <button class="pri" id="nuevo">${esPI ? '+ Nuevo proyecto interno' : '+ Nuevo servicio'}</button>
     </div>
     <div class="kpis">${kpis}</div>
+    ${!esPI ? (() => { const act = pr.data.filter(p => (p.clase||'SERVICIO') === 'SERVICIO' && p.estado === 'activo');
+      const nV = act.filter(p => ENT[p.id].cls === 'rojo').length, nP = act.filter(p => ENT[p.id].cls === 'amarillo').length, nS = act.filter(p => ENT[p.id].cls === 'sin' && pideFecha(p)).length;
+      const b = (k, n, txt, cls) => `<button type="button" class="ent-al ent-${cls} ${filtro.entrega===k?'sel':''}" data-ent="${k}">${txt} <b>${n}</b></button>`;
+      return `<div class="ent-bar"><span class="small"><b>Entregas:</b></span>${b('VENCIDAS', nV, '🔴 Vencidas', 'rojo')}${b('PROXIMAS', nP, '🟡 Por vencer', 'amarillo')}${b('SIN_FECHA', nS, '⚪ Con OC/OT sin fecha', 'sin')}${b('CON_FECHA', act.filter(p => ['verde','amarillo','rojo'].includes(ENT[p.id].cls)).length, '📅 Programadas', 'verde')}${filtro.entrega ? '<button type="button" class="link sm" data-ent="">Quitar filtro</button>' : ''}</div>`; })() : ''}
     <div class="panel">
       <div class="toolbar">
         <input type="search" id="q" placeholder="${esPI ? 'Buscar PI, proyecto, responsable…' : 'Buscar cliente, OC, OT, cotización, informe…'}" value="${esc(filtro.q)}">
@@ -573,7 +590,7 @@ async function renderLista(){
       </div>
       <div class="tbl-wrap"><table>
         <thead><tr>${thead}</tr></thead>
-        <tbody>${filas || `<tr><td colspan="10" class="empty">No hay registros con este filtro. Crea el primero con el botón de arriba; el número (${esPI?'PI':'OT'}) se asigna solo.</td></tr>`}</tbody></table></div>
+        <tbody>${filas || `<tr><td colspan="11" class="empty">No hay registros con este filtro. Crea el primero con el botón de arriba; el número (${esPI?'PI':'OT'}) se asigna solo.</td></tr>`}</tbody></table></div>
     </div>`;
   document.getElementById('nuevo').onclick = () => editarServicio(null);
   document.getElementById('rep-pdf').onclick = async (e) => {
@@ -592,6 +609,7 @@ async function renderLista(){
   document.getElementById('est').onchange = (e) => { filtro.estado = e.target.value; renderLista(); };
   document.getElementById('cer').onchange = (e) => { filtro.verCerrados = e.target.checked; renderLista(); };
   $app.querySelectorAll('.kpi[data-k]').forEach(k => k.onclick = () => { filtro.estado = k.dataset.k; renderLista(); });
+  $app.querySelectorAll('[data-ent]').forEach(b => b.onclick = () => { filtro.entrega = filtro.entrega === b.dataset.ent ? '' : b.dataset.ent; renderLista(); });
   $app.querySelectorAll('tr[data-id]').forEach(r => r.onclick = () => location.hash = `#/servicio/${r.dataset.id}`);
 }
 // Suma de OC (no anuladas) por moneda
@@ -822,7 +840,7 @@ document.addEventListener('click', (e) => {
 let tabActual = 'componentes';
 async function renderDetalle(id){
   $app.innerHTML = shell('<div class="loading">Cargando…</div>'); bindShell();
-  const [p, comp, guias, facts, ocs, sols, arch, infs, cesiones] = await Promise.all([
+  const [p, comp, guias, facts, ocs, sols, arch, infs, cesiones, progE] = await Promise.all([
     sb.from('proyectos_maestro').select('*').eq('id', id).single(),
     sb.from('proyecto_componentes').select('*').eq('proyecto_id', id).order('created_at'),
     sb.from('proyecto_guias').select('*').eq('proyecto_id', id).order('fecha'),
@@ -832,6 +850,7 @@ async function renderDetalle(id){
     sb.from('proyecto_archivos').select('*').eq('proyecto_id', id).order('created_at'),
     sb.from('informes_tecnicos').select('*, informe_archivos(*)').eq('proyecto_id', id).order('numero'),
     sb.from('factoring_cartas').select('id,factura_id,numero,anio,sigla,estado,entidad_nombre').eq('proyecto_id', id).neq('estado', 'ANULADA'),
+    sb.from('proyecto_entrega').select('*').eq('proyecto_id', id).maybeSingle(),
   ]);
   if (p.error) { $app.querySelector('main').innerHTML = `<a class="back" href="#/">← Volver</a><div class="err">No se encontró el servicio.</div>`; return; }
   const s = p.data, C = comp.data||[], G = guias.data||[], F = facts.data||[], O = ocs.data||[], S = sols.data||[];
@@ -885,7 +904,9 @@ async function renderDetalle(id){
       ${info('Ingreso de componentes', gIng
         ? `${fdate(gIng.fecha)} <div class="small">Guía ${esc(gIng.numero_guia)}${ge.length > 1 ? ` (+${ge.length - 1} guía${ge.length > 2 ? 's' : ''} más)` : ''} · ${gSal ? `salió el ${fdate(gSal.fecha)} (guía ${esc(gSal.numero_guia)}) · ${diasTaller} día${diasTaller === 1 ? '' : 's'} en taller` : `${diasTaller} día${diasTaller === 1 ? '' : 's'} en taller`}</div>`
         : '<span class="small">Sin guía de entrada registrada</span>')}
-      ${info('Inicio / entrega', `${fdate(s.fecha_inicio)} → ${fdate(s.fecha_entrega)}`)}
+      ${(() => { const PR = progE?.data || null, est = estadoEntrega(s.fecha_entrega, gSal ? String(gSal.fecha).slice(0,10) : null, PR?.aviso_dias ?? 3);
+        const como = PR ? `${esc(ORIGEN_ENTREGA[PR.origen] || '')}${PR.plazo_dias != null ? ` · ${PR.plazo_dias} días ${PR.habiles ? 'hábiles' : 'calendario'}` : ''}${PR.detalle ? ` · ${esc(PR.detalle)}` : ''}` : '';
+        return info('Fecha de entrega', `${s.fecha_entrega ? `<b>${fdate(s.fecha_entrega)}</b> ` : ''}${chipEntrega(est)}<div class="small">Inicio ${fdate(s.fecha_inicio)}${como ? ' · ' + como : ''}</div><div class="small"><button type="button" class="link sm" id="prog-ent">📅 ${s.fecha_entrega ? 'Reprogramar / ver historial' : 'Programar fecha de entrega'}</button></div>`); })()}
       ${info('Descripción', plegable(s.descripcion))}
       ${s.observaciones ? info('Observaciones', plegable(s.observaciones)) : ''}
     </div>`}
@@ -894,6 +915,14 @@ async function renderDetalle(id){
       <div id="tab"></div>
     </div>`;
   document.getElementById('edit').onclick = () => editarServicio(s);
+  const btnEnt = document.getElementById('prog-ent');
+  if (btnEnt) btnEnt.onclick = async () => {
+    btnEnt.disabled = true;
+    let cot = null;
+    if (s.numero_cotizacion) { try { const { cotizaciones } = await listasCotizador(); cot = cotizaciones.find(x => x.numero === String(s.numero_cotizacion).trim()) || null; } catch {} }
+    btnEnt.disabled = false;
+    if (await programarEntrega({ sb, $modal, s, prog: progE?.data || null, cot, gIng, esc })) { toast('Fecha de entrega guardada'); renderDetalle(id); }
+  };
   const btnDiv = document.getElementById('dividir'); if (btnDiv) btnDiv.onclick = () => dividirOT({ s, C, G, A });
   const btnRot = document.getElementById('rotulo'); if (btnRot) btnRot.onclick = async () => { btnRot.disabled = true; try { await abrirRotulo({ s, C, G, F }); } finally { btnRot.disabled = false; } };
   document.getElementById('ficha').onclick = async (e) => {
