@@ -17,7 +17,22 @@ async function logistica(){
   return _logi;
 }
 const conOT = (l) => ({ data: (l || []).filter(r => r.proyecto_id) });
-window.DirectorioGTO_opts = { sb };  // directorio de correos: administración puede editar
+window.DirectorioGTO_opts = { sb };
+// PDF/Word de cotizaciones (14/12/2026): el bucket del cotizador es privado; los enlaces .../object/public/cotizaciones/...
+// se abren con un enlace temporal (5 min) que entrega cotizador_pdf() (solo usuarios con sesión del Maestro).
+document.addEventListener('click', async (e) => {
+  const a = e.target.closest && e.target.closest('a[href*="/storage/v1/object/public/cotizaciones/"]');
+  if (!a) return;
+  const m = a.href.match(/\/cotizaciones\/([^/]+)\/[^/?]+\.(pdf|docx)/i);
+  if (!m) return;
+  e.preventDefault(); e.stopPropagation();
+  const w = window.open('about:blank', '_blank');
+  try {
+    const { data, error } = await sb.rpc('cotizador_pdf', { p_numero: decodeURIComponent(m[1]), p_formato: m[2].toLowerCase() });
+    if (error || !data) throw new Error(error?.message || 'No se pudo abrir la cotización');
+    if (w) w.location.href = data; else location.href = data;
+  } catch (x) { if (w) w.close(); toast(x.message); }
+}, true);  // directorio de correos: administración puede editar
 
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
