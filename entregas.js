@@ -4,7 +4,7 @@
 // - Semáforo: verde en plazo · amarillo faltan <= aviso_dias · rojo vencida sin guía de salida.
 // - Cada cambio de fecha queda en proyecto_entrega_cambios con su motivo.
 
-const ORIGEN = { COTIZACION: 'Plazo de la cotización', OC_CLIENTE: 'Fecha de la OC del cliente', CLIENTE: 'Indicación del cliente', MANUAL: 'Fecha fijada a mano' };
+const ORIGEN = { COTIZACION: 'Plazo de la cotización (desde recepción + OC)', OC_CLIENTE: 'Fecha de la OC del cliente', CLIENTE: 'Fecha fijada a mano', MANUAL: 'Fecha fijada a mano' };
 const BASE = { OC: 'fecha de la OC del cliente', INGRESO: 'ingreso del equipo (guía de entrada)', PAGO: 'pago / adelanto del cliente', INICIO: 'fecha de inicio de la OT', OTRA: 'otra fecha' };
 export const ORIGEN_ENTREGA = ORIGEN;
 
@@ -81,44 +81,42 @@ export function chipEntrega(e, corto = false) {
   return `<span class="ent ent-${e.cls}" title="${e.txt}${e.det ? ' · ' + e.det : ''}">${PUNTO[e.cls]} ${corto && e.det && !['ok', 'tarde'].includes(e.cls) ? e.det : e.txt}</span>`;
 }
 
-/** Modal para programar / reprogramar la entrega. Devuelve true si se guardó. */
+/** Modal para programar / reprogramar la entrega. Devuelve true si se guardó.
+ *  Regla (Alexis, 14/12/2026): el plazo de la cotización corre desde que se cumplen las DOS condiciones:
+ *  componente recibido (guía de remisión del cliente) Y OC del cliente emitida. Es decir, desde la fecha
+ *  más tardía entre la recepción y la OC (si el equipo llegó sin OC, corre desde la OC regularizada). */
 export function programarEntrega({ sb, $modal, s, prog, cot, gIng, esc }) {
   return new Promise(async (resolve) => {
     const fer = await feriados(sb);
     const plazoTxt = cot?.condiciones?.plazo_entrega || '';
     const lp = leerPlazo(plazoTxt);
-    const fechasBase = {
-      OC: s.fecha_oc_cliente ? String(s.fecha_oc_cliente).slice(0, 10) : '',
-      INGRESO: gIng?.fecha ? String(gIng.fecha).slice(0, 10) : '',
-      INICIO: s.fecha_inicio ? String(s.fecha_inicio).slice(0, 10) : '',
-      PAGO: '', OTRA: ''
-    };
-    const ini = prog || {
-      origen: lp && s.numero_cotizacion ? 'COTIZACION' : 'MANUAL',
-      base: lp?.base || (fechasBase.OC ? 'OC' : fechasBase.INGRESO ? 'INGRESO' : 'INICIO'),
-      plazo_dias: lp?.dias ?? '', habiles: !!lp?.habiles, detalle: '', aviso_dias: 3
-    };
-    const baseIni = ini.base_fecha ? String(ini.base_fecha).slice(0, 10) : fechasBase[ini.base] || '';
+    const fRec = gIng?.fecha ? String(gIng.fecha).slice(0, 10) : '';
+    const fOC = s.fecha_oc_cliente ? String(s.fecha_oc_cliente).slice(0, 10) : '';
+    const base = fRec && fOC ? (fRec > fOC ? fRec : fOC) : '';
+    const baseTipo = !base ? null : fRec > fOC ? 'INGRESO' : 'OC';
+    const falta = [!fRec && 'la guía de recepción del componente', !fOC && 'la fecha de la OC del cliente'].filter(Boolean);
+    const manualIni = prog ? ['CLIENTE', 'MANUAL', 'OC_CLIENTE'].includes(prog.origen) : !base;
+    const plazoIni = prog?.plazo_dias ?? lp?.dias ?? '';
+    const habIni = prog ? !!prog.habiles : !!lp?.habiles;
     const hist = (await sb.from('proyecto_entrega_cambios').select('*').eq('proyecto_id', s.id).order('created_at', { ascending: false })).data || [];
     const anterior = s.fecha_entrega ? String(s.fecha_entrega).slice(0, 10) : '';
-    $modal.innerHTML = `<div class="ov"><form class="modal" novalidate style="max-width:640px">
+    $modal.innerHTML = `<div class="ov"><form class="modal" novalidate style="max-width:600px">
       <header><h2>📅 Fecha de entrega · <span class="mono">${esc(s.numero_orden_trabajo || '')}</span></h2><button type="button" class="link" data-x>✕</button></header>
       <div class="body">
-        ${plazoTxt ? `<div class="small" style="margin-bottom:8px">Plazo en la cotización <b class="mono">${esc(s.numero_cotizacion)}</b>: <b>“${esc(plazoTxt)}”</b>${lp ? ` → ${lp.dias} día${lp.dias === 1 ? '' : 's'} ${lp.habiles ? 'hábiles' : 'calendario'}${lp.base ? ', desde ' + BASE[lp.base] : ''}` : ' (no se pudo leer un número de días)'}</div>` : (s.numero_cotizacion ? '<div class="small" style="margin-bottom:8px">La cotización no indica plazo de entrega.</div>' : '')}
+        <div class="ent-base">
+          <div>📦 Recepción del componente: <b>${fRec ? fmt(fRec) : '—'}</b>${gIng?.numero_guia ? ` <span class="small">(guía ${esc(gIng.numero_guia)})</span>` : ''}</div>
+          <div>🧾 OC del cliente: <b>${fOC ? fmt(fOC) : '—'}</b>${s.numero_oc_cliente ? ` <span class="small">(${esc(s.numero_oc_cliente)})</span>` : ''}</div>
+          <div>⏱ Plazo de la cotización${s.numero_cotizacion ? ` <span class="mono">${esc(s.numero_cotizacion)}</span>` : ''}: <b>${plazoTxt ? '“' + esc(plazoTxt) + '”' : 'no indicado'}</b></div>
+          <div class="ent-regla">${base ? `El plazo corre desde el <b>${fmt(base)}</b> (${baseTipo === 'INGRESO' ? 'recepción del componente, porque la OC llegó antes' : 'OC del cliente, porque el componente llegó antes / se regularizó después'}).` : `Aún no se puede calcular: falta ${falta.join(' y ')}. Puedes fijar una fecha a mano.`}</div>
+        </div>
         <div class="fgrid">
-          <label class="f full"><span>¿De dónde sale la fecha?</span><select name="origen">${Object.entries(ORIGEN).map(([k, l]) => `<option value="${k}" ${ini.origen === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-          <div class="full calc">
-            <div class="fgrid">
-              <label class="f"><span>Plazo (días)</span><input name="plazo" type="number" min="0" value="${esc(ini.plazo_dias ?? '')}"></label>
-              <label class="f"><span>Tipo de días</span><select name="habiles"><option value="0" ${!ini.habiles ? 'selected' : ''}>Calendario</option><option value="1" ${ini.habiles ? 'selected' : ''}>Hábiles (sin sáb., dom. ni feriados)</option></select></label>
-              <label class="f"><span>Contar desde</span><select name="base">${Object.entries(BASE).map(([k, l]) => `<option value="${k}" ${ini.base === k ? 'selected' : ''}>${l[0].toUpperCase() + l.slice(1)}</option>`).join('')}</select></label>
-              <label class="f"><span>Fecha de inicio del conteo</span><input name="base_fecha" type="date" value="${esc(baseIni)}"></label>
-            </div>
-          </div>
+          <label class="f"><span>Plazo (días)</span><input name="plazo" type="number" min="0" value="${esc(plazoIni)}"></label>
+          <label class="f"><span>Tipo de días</span><select name="habiles"><option value="0" ${!habIni ? 'selected' : ''}>Calendario</option><option value="1" ${habIni ? 'selected' : ''}>Hábiles (sin sáb., dom. ni feriados)</option></select></label>
+          <label class="f full" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="manual" style="width:auto" ${manualIni ? 'checked' : ''}><span style="margin:0">Fijar otra fecha a mano (indicación del cliente, fecha que pide la OC…)</span></label>
           <label class="f"><span>Fecha de entrega comprometida *</span><input name="fecha" type="date" value="${esc(anterior)}"></label>
-          <label class="f"><span>Avisar con (días de anticipación)</span><input name="aviso" type="number" min="0" value="${esc(ini.aviso_dias ?? 3)}"></label>
-          <label class="f full"><span>Detalle / sustento (opcional)</span><input name="detalle" value="${esc(ini.detalle || '')}" placeholder="Ej.: correo del cliente del 10/12, OC indica entrega 20/12, plazo desde el pago…"></label>
-          <label class="f full motivo" ${anterior ? '' : 'hidden'}><span>Motivo del cambio de fecha *</span><input name="motivo" placeholder="Ej.: cliente pidió adelantar · demora de repuesto · reprogramado por el cliente"></label>
+          <label class="f"><span>Avisar con (días de anticipación)</span><input name="aviso" type="number" min="0" value="${esc(prog?.aviso_dias ?? 3)}"></label>
+          <label class="f full"><span>Detalle / sustento (opcional)</span><input name="detalle" value="${esc(prog?.detalle || '')}" placeholder="Ej.: correo del cliente del 10/12, la OC pide entrega el 20/12…"></label>
+          <label class="f full motivo" hidden><span>Motivo del cambio de fecha *</span><input name="motivo" placeholder="Ej.: cliente pidió adelantar · demora de repuesto · reprogramado por el cliente"></label>
         </div>
         <div class="small" id="calc-msg" style="margin-top:6px"></div>
         ${hist.length ? `<div class="small" style="margin-top:10px"><b>Historial de cambios</b>${hist.map((h) => `<div>${fmt(h.created_at)} · ${fmt(h.fecha_anterior)} → <b>${fmt(h.fecha_nueva)}</b> · ${esc(ORIGEN[h.origen] || h.origen || '')}${h.motivo ? ' · ' + esc(h.motivo) : ''}${h.usuario ? ' · ' + esc(h.usuario) : ''}</div>`).join('')}</div>` : ''}
@@ -129,21 +127,20 @@ export function programarEntrega({ sb, $modal, s, prog, cot, gIng, esc }) {
     const form = $modal.querySelector('form'), f = form.elements;
     const close = (v) => { $modal.innerHTML = ''; resolve(v); };
     $modal.querySelectorAll('[data-x]').forEach((b) => (b.onclick = () => close(false)));
-    const recalc = (cambioBase = false) => {
-      const o = f.origen.value, usaCalc = o === 'COTIZACION' || o === 'CLIENTE';
-      form.querySelector('.calc').hidden = !usaCalc;
-      if (cambioBase && fechasBase[f.base.value]) f.base_fecha.value = fechasBase[f.base.value];
-      const msg = form.querySelector('#calc-msg');
-      if (usaCalc && f.plazo.value !== '' && f.base_fecha.value) {
-        const r = sumarDias(f.base_fecha.value, Number(f.plazo.value), f.habiles.value === '1', fer);
-        f.fecha.value = r;
-        msg.innerHTML = `Cálculo: ${fmt(f.base_fecha.value)} + ${f.plazo.value} días ${f.habiles.value === '1' ? 'hábiles' : 'calendario'} = <b>${fmt(r)}</b>`;
-      } else if (usaCalc && !f.base_fecha.value) msg.textContent = `Falta la fecha desde la que se cuenta (${BASE[f.base.value]}).`;
-      else msg.textContent = o === 'OC_CLIENTE' ? 'Escribe la fecha de entrega que indica la OC del cliente.' : '';
+    const recalc = () => {
+      const manual = f.manual.checked, msg = form.querySelector('#calc-msg');
+      f.fecha.readOnly = !manual;
+      f.fecha.style.background = manual ? '' : '#f3f5f4';
+      if (!manual) {
+        if (base && f.plazo.value !== '') {
+          const r = sumarDias(base, Number(f.plazo.value), f.habiles.value === '1', fer);
+          f.fecha.value = r;
+          msg.innerHTML = `Cálculo: ${fmt(base)} + ${f.plazo.value} días ${f.habiles.value === '1' ? 'hábiles' : 'calendario'} = <b>${fmt(r)}</b>`;
+        } else msg.textContent = base ? 'Indica el plazo en días.' : 'Marca “Fijar otra fecha a mano” o registra la guía de recepción y la OC.';
+      } else msg.textContent = 'Fecha fijada a mano: indica el sustento en el detalle.';
       form.querySelector('.motivo').hidden = !(anterior && f.fecha.value && f.fecha.value !== anterior);
     };
-    f.origen.onchange = () => recalc(); f.plazo.oninput = () => recalc(); f.habiles.onchange = () => recalc();
-    f.base.onchange = () => recalc(true); f.base_fecha.onchange = () => recalc(); f.fecha.onchange = () => recalc();
+    f.manual.onchange = recalc; f.plazo.oninput = recalc; f.habiles.onchange = recalc; f.fecha.onchange = recalc;
     recalc();
     const err = (m) => { const e = form.querySelector('.err'); e.hidden = false; e.textContent = m; };
     const del = form.querySelector('[data-del]');
@@ -158,14 +155,14 @@ export function programarEntrega({ sb, $modal, s, prog, cot, gIng, esc }) {
     };
     form.onsubmit = async (e) => {
       e.preventDefault();
-      const fecha = f.fecha.value, o = f.origen.value, usaCalc = o === 'COTIZACION' || o === 'CLIENTE';
+      const fecha = f.fecha.value, manual = f.manual.checked, o = manual ? 'CLIENTE' : 'COTIZACION';
       if (!fecha) return err('Indica la fecha de entrega.');
       const motivo = f.motivo.value.trim();
       if (anterior && fecha !== anterior && !motivo) return err('Indica el motivo del cambio de fecha.');
       const btn = form.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = 'Guardando…';
       try {
-        const reg = { proyecto_id: s.id, origen: o, base: usaCalc ? f.base.value : null, base_fecha: usaCalc ? f.base_fecha.value || null : null,
-          plazo_dias: usaCalc && f.plazo.value !== '' ? Number(f.plazo.value) : null, habiles: usaCalc && f.habiles.value === '1',
+        const reg = { proyecto_id: s.id, origen: o, base: manual ? null : baseTipo, base_fecha: manual ? null : base || null,
+          plazo_dias: f.plazo.value !== '' ? Number(f.plazo.value) : null, habiles: f.habiles.value === '1',
           plazo_texto: plazoTxt || null, detalle: f.detalle.value.trim() || null, aviso_dias: Number(f.aviso.value || 3), updated_at: new Date().toISOString() };
         let r = await sb.from('proyecto_entrega').upsert(reg, { onConflict: 'proyecto_id' }); if (r.error) throw r.error;
         r = await sb.from('proyectos').update({ fecha_entrega: fecha }).eq('id', s.id); if (r.error) throw r.error;

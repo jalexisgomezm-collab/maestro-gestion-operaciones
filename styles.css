@@ -184,3 +184,5 @@ label.f span{display:block;margin-bottom:4px}
 .ent-al{border:1px solid #e2e8f0;border-radius:999px;padding:5px 12px;font-size:12.5px;cursor:pointer;background:#fff}
 .ent-al b{margin-left:4px}.ent-al.sel{outline:2px solid #0A9447}
 .ent-al.ent-rojo b{color:#b91c1c}.ent-al.ent-amarillo b{color:#92400e}
+.ent-base{background:#f6f9f7;border:1px solid #dfe9e3;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:13px;line-height:1.7}
+.ent-base .ent-regla{margin-top:4px;padding-top:6px;border-top:1px dashed #cfdcd4;color:#14532d}

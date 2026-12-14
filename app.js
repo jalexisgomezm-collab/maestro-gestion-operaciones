@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { fichaOT, reporteGlobalPDF, reporteGlobalExcel } from '/reportes.js';
-import { estadoEntrega, chipEntrega, programarEntrega, ORIGEN_ENTREGA } from '/entregas.js?v=20261211';
+import { estadoEntrega, chipEntrega, programarEntrega, ORIGEN_ENTREGA } from '/entregas.js?v=20261214b';
 
 const SUPABASE_URL = 'https://cbguxckfkaxytgzxvpxe.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_yx0C0-9u7_Z4FsfkFRPm8g__2FsSEf4';
